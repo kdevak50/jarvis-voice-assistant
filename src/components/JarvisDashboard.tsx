@@ -284,32 +284,45 @@ export function JarvisDashboard() {
             (window as unknown as { webkitAudioContext: typeof AudioContext })
               .webkitAudioContext;
           ctx = new AudioCtx();
-          const source = ctx.createMediaElementSource(audio);
-          const analyser = ctx.createAnalyser();
-          analyser.fftSize = 128;
-          source.connect(analyser);
-          analyser.connect(ctx.destination);
-          const data = new Uint8Array(analyser.frequencyBinCount);
+          if (ctx.state === 'suspended') {
+            await ctx.resume().catch(() => {});
+          }
+          if (ctx.state === 'running') {
+            const source = ctx.createMediaElementSource(audio);
+            const analyser = ctx.createAnalyser();
+            analyser.fftSize = 128;
+            source.connect(analyser);
+            analyser.connect(ctx.destination);
+            const data = new Uint8Array(analyser.frequencyBinCount);
 
-          const pump = () => {
-            if (audio.paused || audio.ended) return;
-            analyser.getByteFrequencyData(data);
-            const avg =
-              data.reduce((sum, val) => sum + val, 0) / (data.length * 255);
-            setAudioLevel(Math.min(1, avg * 2.4));
-            rafId = requestAnimationFrame(pump);
-          };
-          audio.onplay = () => {
-            rafId = requestAnimationFrame(pump);
-          };
+            const pump = () => {
+              if (audio.paused || audio.ended) return;
+              analyser.getByteFrequencyData(data);
+              const avg =
+                data.reduce((sum, val) => sum + val, 0) / (data.length * 255);
+              setAudioLevel(Math.min(1, avg * 2.4));
+              rafId = requestAnimationFrame(pump);
+            };
+            audio.onplay = () => {
+              rafId = requestAnimationFrame(pump);
+            };
+          } else {
+            ctx.close().catch(() => {});
+            ctx = null;
+          }
         } catch {
-          // fallback if WebAudio fails
+          ctx = null;
         }
 
         await new Promise<void>((resolve) => {
-          audio.onended = () => resolve();
-          audio.onerror = () => resolve();
-          audio.play().catch(() => resolve());
+          const safety = setTimeout(resolve, 25000);
+          const done = () => {
+            clearTimeout(safety);
+            resolve();
+          };
+          audio.onended = done;
+          audio.onerror = done;
+          audio.play().catch(done);
         });
 
         cancelAnimationFrame(rafId);
@@ -321,11 +334,16 @@ export function JarvisDashboard() {
         setTtsStatus('browser');
         if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
           await new Promise<void>((resolve) => {
+            const safety = setTimeout(resolve, 20000);
+            const done = () => {
+              clearTimeout(safety);
+              resolve();
+            };
             const utter = new SpeechSynthesisUtterance(text);
             utter.rate = 1.0;
             utter.pitch = 0.95;
-            utter.onend = () => resolve();
-            utter.onerror = () => resolve();
+            utter.onend = done;
+            utter.onerror = done;
             window.speechSynthesis.cancel();
             window.speechSynthesis.speak(utter);
           });
