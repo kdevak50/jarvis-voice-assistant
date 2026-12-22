@@ -1,36 +1,46 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Jarvis — Personal Voice AI Assistant
 
-## Getting Started
+A calm, precise personal voice AI assistant web application built with **Next.js (App Router)**, **Google Gemini (`gemini-3.5-flash-lite`)**, **ElevenLabs Text-to-Speech**, and the **Web Speech API**.
 
-First, run the development server:
+## Features
+
+- **Central Reactive Voice Visualizer**: Concentric rings, orbiting points, and a glowing core that respond to `Standby`, `Listening`, `Processing`, `Speaking`, and `Confirmed` states, with **Reduced Motion** and **Static Visualizer** accessibility options.
+- **Voice & Text Controls**:
+  - Push-to-Talk microphone button (or `Space` keyboard shortcut)
+  - Optional `"Hey Jarvis"` wake-phrase listener (Web Speech API)
+  - Text command input fallback
+  - Audio mute toggle and settings modal
+- **Gemini Brain with Tool Calling**:
+  - Refined, concise butler-inspired persona
+  - Long-term memory (`remember_fact`, `forget_fact`) recalled in every conversation
+  - Reminders (`add_reminder`, `complete_reminder`), Calendar (`add_calendar_event`), Weather (`get_weather` sample telemetry), and Connected Devices (`control_device` with explicit confirmation before consequential security actions)
+- **ElevenLabs TTS**: Natural voice synthesis via `/api/tts`, with automatic browser `speechSynthesis` fallback if unavailable.
+- **Modular Dashboard Panels**: Weather (sample), Calendar, Reminders, Connected Devices (simulated), and Recent Activity — hideable, rearrangeable, and responsive across desktop, tablet, and mobile.
+
+## Environment Variables
+
+Copy `.env.example` to `.env.local` and provide your keys:
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+cp .env.example .env.local
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+- `GEMINI_KEY` — Google Gemini API key
+- `ELEVENLABS_KEY` — ElevenLabs API key
+- `ELEVENLABS_VOICE_ID` — ElevenLabs voice ID (default: `pNInz6obpgDQGcFmaJgB`)
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Local Development
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```bash
+npm install
+npm run dev
+```
 
-## Learn More
+Open `http://localhost:3000` in a Chromium-based browser for full Web Speech API support.
 
-To learn more about Next.js, take a look at the following resources:
+## Deploying to Vercel
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+1. Push this repository to GitHub.
+2. Import the repository in [Vercel](https://vercel.com/new).
+3. Add `GEMINI_KEY`, `ELEVENLABS_KEY`, and `ELEVENLABS_VOICE_ID` in **Project Settings → Environment Variables**.
+4. Deploy. Long-term memory is persisted in `/tmp/jarvis-memory.json` on serverless instances and mirrored in browser `localStorage` so facts are recalled across sessions.
