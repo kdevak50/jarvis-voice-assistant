@@ -418,114 +418,179 @@ export function JarvisDashboard() {
     }
   }, []);
 
-  const startPushToTalk = useCallback(async () => {
-    const Ctor = getSpeechRecognitionCtor();
-    if (!Ctor) {
-      setLastSpeaker('Jarvis');
-      setDisplayMessage(
-        'Voice recognition is not supported in this browser. Please use the text command bar below.'
-      );
+  const startMicLevelMonitor = useCallback(() => {
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices?.getUserMedia
+    ) {
       return;
     }
-
-    if (statusRef.current === 'listening') {
-      activeRecRef.current?.stop();
-      stopMicLevelMonitor();
-      setStatus('standby');
-      return;
-    }
-
-    // Pause wake-word listener while capturing direct command
-    try {
-      wakeRecRef.current?.stop();
-    } catch {
-      // ignore
-    }
-
-    setStatus('listening');
-
-    // Start mic volume visualizer
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      micStreamRef.current = stream;
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext })
-          .webkitAudioContext;
-      const ctx = new AudioCtx();
-      const src = ctx.createMediaStreamSource(stream);
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 128;
-      src.connect(analyser);
-      const data = new Uint8Array(analyser.frequencyBinCount);
-
-      const pump = () => {
+    navigator.mediaDevices
+      .getUserMedia({ audio: true })
+      .then((stream) => {
         if (statusRef.current !== 'listening') {
-          ctx.close().catch(() => {});
+          stream.getTracks().forEach((t) => t.stop());
           return;
         }
-        analyser.getByteFrequencyData(data);
-        const avg =
-          data.reduce((s, v) => s + v, 0) / (data.length * 255);
-        setAudioLevel(Math.min(1, avg * 2.8));
+        micStreamRef.current = stream;
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext })
+            .webkitAudioContext;
+        const ctx = new AudioCtx();
+        const src = ctx.createMediaStreamSource(stream);
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 128;
+        src.connect(analyser);
+        const data = new Uint8Array(analyser.frequencyBinCount);
+
+        const pump = () => {
+          if (statusRef.current !== 'listening') {
+            ctx.close().catch(() => {});
+            return;
+          }
+          analyser.getByteFrequencyData(data);
+          const avg =
+            data.reduce((s, v) => s + v, 0) / (data.length * 255);
+          setAudioLevel(Math.min(1, avg * 2.8));
+          micRafRef.current = requestAnimationFrame(pump);
+        };
         micRafRef.current = requestAnimationFrame(pump);
-      };
-      micRafRef.current = requestAnimationFrame(pump);
-    } catch {
-      // Continue with SpeechRecognition even if AudioContext blocked
-    }
+      })
+      .catch(() => {
+        // Ignore if mic level monitor cannot attach separately
+      });
+  }, []);
 
-    const rec = new Ctor();
-    activeRecRef.current = rec;
-    rec.continuous = false;
-    rec.interimResults = true;
-    rec.lang = 'en-US';
+  const startPushToTalk = useCallback(
+    (delayMs = 0) => {
+      const Ctor = getSpeechRecognitionCtor();
+      if (!Ctor) {
+        setLastSpeaker('Jarvis');
+        setDisplayMessage(
+          'Voice recognition is not supported in this browser. Please use Chrome or Edge, or type in the command bar below.'
+        );
+        return;
+      }
 
-    let finalTranscript = '';
-
-    rec.onresult = (ev) => {
-      let interim = '';
-      for (let i = ev.resultIndex; i < ev.results.length; i++) {
-        const chunk = ev.results[i][0].transcript;
-        if (ev.results[i].isFinal) {
-          finalTranscript += chunk;
-        } else {
-          interim += chunk;
+      if (statusRef.current === 'listening') {
+        try {
+          activeRecRef.current?.stop();
+        } catch {
+          // ignore
         }
-      }
-      if (interim || finalTranscript) {
-        setLastSpeaker('You');
-        setDisplayMessage((finalTranscript || interim).trim());
-      }
-    };
-
-    rec.onerror = () => {
-      stopMicLevelMonitor();
-      setStatus('standby');
-    };
-
-    rec.onend = () => {
-      stopMicLevelMonitor();
-      const spoken = finalTranscript.trim();
-      if (spoken) {
-        void sendMessage(spoken);
-      } else {
+        stopMicLevelMonitor();
         setStatus('standby');
+        return;
       }
-    };
 
-    rec.start();
-  }, [sendMessage, stopMicLevelMonitor]);
+      // Pause wake-word listener cleanly before starting active capture
+      let hadWake = false;
+      if (wakeRecRef.current) {
+        hadWake = true;
+        try {
+          wakeRecRef.current.stop();
+        } catch {
+          // ignore
+        }
+        wakeRecRef.current = null;
+      }
 
-  // Wake phrase "Hey Jarvis" listener
+      setStatus('listening');
+      setLastSpeaker('You');
+      setDisplayMessage('Listening…');
+
+      const launchRecognition = () => {
+        if (statusRef.current !== 'listening') return;
+
+        const rec = new Ctor();
+        activeRecRef.current = rec;
+        rec.continuous = false;
+        rec.interimResults = true;
+        rec.lang = 'en-US';
+
+        let finalTranscript = '';
+        let latestTranscript = '';
+
+        rec.onresult = (ev) => {
+          let interim = '';
+          for (let i = ev.resultIndex; i < ev.results.length; i++) {
+            const chunk = ev.results[i][0].transcript;
+            if (ev.results[i].isFinal) {
+              finalTranscript += chunk + ' ';
+            } else {
+              interim += chunk;
+            }
+          }
+          const combined = (finalTranscript + interim).trim();
+          if (combined) {
+            latestTranscript = combined;
+            setLastSpeaker('You');
+            setDisplayMessage(combined);
+          }
+        };
+
+        rec.onerror = (ev) => {
+          stopMicLevelMonitor();
+          activeRecRef.current = null;
+          if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
+            setLastSpeaker('Jarvis');
+            setDisplayMessage(
+              'Microphone access was denied. Please allow microphone permissions in your browser and try again.'
+            );
+          } else if (ev.error === 'audio-capture') {
+            setLastSpeaker('Jarvis');
+            setDisplayMessage(
+              'No microphone was detected. Please check your audio input device.'
+            );
+          } else if (ev.error === 'no-speech') {
+            setLastSpeaker('Jarvis');
+            setDisplayMessage('I did not hear anything. Please try again.');
+          }
+          setStatus('standby');
+        };
+
+        rec.onend = () => {
+          stopMicLevelMonitor();
+          activeRecRef.current = null;
+          const spoken = (finalTranscript.trim() || latestTranscript.trim());
+          if (spoken) {
+            void sendMessage(spoken);
+          } else {
+            setStatus((curr) => (curr === 'listening' ? 'standby' : curr));
+          }
+        };
+
+        try {
+          rec.start();
+          startMicLevelMonitor();
+        } catch {
+          stopMicLevelMonitor();
+          setStatus('standby');
+        }
+      };
+
+      const wait = delayMs || (hadWake ? 250 : 0);
+      if (wait > 0) {
+        setTimeout(launchRecognition, wait);
+      } else {
+        launchRecognition();
+      }
+    },
+    [sendMessage, startMicLevelMonitor, stopMicLevelMonitor]
+  );
+
+  // Wake phrase "Hey Jarvis" listener (auto-restarts whenever standby & enabled)
   useEffect(() => {
-    if (!wakeWordEnabled) {
-      try {
-        wakeRecRef.current?.stop();
-      } catch {
-        // ignore
+    if (!wakeWordEnabled || status !== 'standby') {
+      if (wakeRecRef.current) {
+        try {
+          wakeRecRef.current.stop();
+        } catch {
+          // ignore
+        }
+        wakeRecRef.current = null;
       }
-      wakeRecRef.current = null;
       return;
     }
 
@@ -533,56 +598,104 @@ export function JarvisDashboard() {
     if (!Ctor) return;
 
     let cancelled = false;
-    const rec = new Ctor();
-    wakeRecRef.current = rec;
-    rec.continuous = true;
-    rec.interimResults = false;
-    rec.lang = 'en-US';
+    let triggered = false;
 
-    rec.onresult = (ev) => {
-      if (statusRef.current !== 'standby') return;
-      for (let i = ev.resultIndex; i < ev.results.length; i++) {
-        if (!ev.results[i].isFinal) continue;
-        const transcript = ev.results[i][0].transcript.trim();
-        const lower = transcript.toLowerCase();
-        const idx = lower.indexOf('hey jarvis');
-        if (idx !== -1) {
-          const after = transcript.slice(idx + 'hey jarvis'.length).trim();
-          if (after.length > 2) {
-            void sendMessage(after);
-          } else {
-            void startPushToTalk();
+    const startTimer = setTimeout(() => {
+      if (cancelled || statusRef.current !== 'standby') return;
+
+      const rec = new Ctor();
+      wakeRecRef.current = rec;
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.lang = 'en-US';
+
+      rec.onresult = (ev) => {
+        if (triggered || statusRef.current !== 'standby') return;
+        for (let i = ev.resultIndex; i < ev.results.length; i++) {
+          const result = ev.results[i];
+          const transcript = result[0].transcript.trim();
+          const match = transcript.match(/\b(?:hey|ok|hi)?\s*,?\s*jarvis\b/i);
+          if (match && match.index !== undefined) {
+            const after = transcript
+              .slice(match.index + match[0].length)
+              .replace(/^[\s,.:;!?]+/, '')
+              .trim();
+
+            if (result.isFinal && after.length > 2) {
+              triggered = true;
+              try {
+                rec.stop();
+              } catch {
+                // ignore
+              }
+              wakeRecRef.current = null;
+              void sendMessage(after);
+              break;
+            } else if (result.isFinal || after.length === 0) {
+              triggered = true;
+              try {
+                rec.stop();
+              } catch {
+                // ignore
+              }
+              wakeRecRef.current = null;
+              startPushToTalk(260);
+              break;
+            }
           }
-          break;
         }
-      }
-    };
+      };
 
-    rec.onend = () => {
-      if (!cancelled && wakeWordEnabled && statusRef.current === 'standby') {
-        try {
-          rec.start();
-        } catch {
-          // ignore restart error
+      rec.onerror = (ev) => {
+        if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
+          cancelled = true;
+          setWakeWordEnabled(false);
+          setLastSpeaker('Jarvis');
+          setDisplayMessage(
+            'Microphone permission is required for "Hey Jarvis" wake detection.'
+          );
         }
-      }
-    };
+      };
 
-    try {
-      rec.start();
-    } catch {
-      // ignore
-    }
+      rec.onend = () => {
+        if (
+          !cancelled &&
+          !triggered &&
+          wakeWordEnabled &&
+          statusRef.current === 'standby'
+        ) {
+          setTimeout(() => {
+            if (!cancelled && statusRef.current === 'standby') {
+              try {
+                rec.start();
+              } catch {
+                // ignore restart error
+              }
+            }
+          }, 250);
+        }
+      };
 
-    return () => {
-      cancelled = true;
       try {
-        rec.stop();
+        rec.start();
       } catch {
         // ignore
       }
+    }, 280);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(startTimer);
+      if (wakeRecRef.current) {
+        try {
+          wakeRecRef.current.stop();
+        } catch {
+          // ignore
+        }
+        wakeRecRef.current = null;
+      }
     };
-  }, [wakeWordEnabled, sendMessage, startPushToTalk]);
+  }, [wakeWordEnabled, status, sendMessage, startPushToTalk]);
 
   // Keyboard shortcut: Space for Push-to-Talk when not typing
   useEffect(() => {
